@@ -329,7 +329,7 @@ body.vopen .edgear{display:none}
 @media (max-width:480px){.edbar{gap:6px;padding:8px 11px}
   .edbar button,.edbar select{font-size:11px;padding:7px 9px}
   .edbar .edstat{font-size:11px;width:100%;order:9}}
-body.editing .edwrap{flex:1 1 auto;display:flex;min-height:0}
+.edwrap{flex:1 1 auto;display:flex;min-height:0;min-width:0}
 .edwrap>.viewer-body{flex:1 1 auto;min-width:0}
 .edlist{display:none;flex:0 0 288px;width:288px;flex-direction:column;min-height:0;
   border-right:1px solid var(--line);background:var(--card)}
@@ -383,7 +383,7 @@ body.editing .edlist{display:flex}
 @media(max-width:620px){.viewer-bar{padding:10px 12px;gap:7px}
   .viewer-bar button{padding:9px 12px;font-size:11px}
   .viewer-bar strong{font-size:13px;margin-right:8px} .vstep{width:100%;margin:0;order:2}}
-.viewer-body{flex:1;overflow:auto;background:var(--paper);cursor:grab;touch-action:pinch-zoom pan-x pan-y;display:flex;
+.viewer-body{flex:1;min-height:0;overflow:auto;background:var(--paper);cursor:grab;touch-action:pinch-zoom pan-x pan-y;display:flex;
   padding:14px max(14px,env(safe-area-inset-right)) 14px max(14px,env(safe-area-inset-left))}
 .viewer-body .stage{margin:auto;flex:none}
 .msg{background:color-mix(in srgb,var(--end) 10%,var(--card));border:1px solid color-mix(in srgb,var(--end) 35%,var(--card));border-left:4px solid var(--end);border-radius:10px;padding:15px 20px;margin-bottom:18px}
@@ -1529,6 +1529,10 @@ function go(){
   // keep the full-screen view in step if the route is rebuilt while it is open
   if(!$('viewer').hidden){ if(!ROUTE.includes(zfk))zfk=ROUTE[0]; paintV(); vNav(); }
 }
+// How small a slice of a floor a route view may crop to, and how far past
+// "the whole floor fits" it may then zoom. Both were looser, and a short leg
+// came up so close that the plan lost all its landmarks.
+const MINCROP=0.45, MAXZOOM=1.9;
 function cropBox(fk,R){
   const f=DATA.floors[fk],n=f.nav;let x1=1e9,y1=1e9,x2=-1e9,y2=-1e9;
   for(const L of R.per[fk])for(const [r,c] of L.path){
@@ -1539,8 +1543,18 @@ function cropBox(fk,R){
     const [x,y]=toImg(fk,p.x,p.y);
     x1=Math.min(x1,x);y1=Math.min(y1,y);x2=Math.max(x2,x+p.w*f.sc);y2=Math.max(y2,y+p.h*f.sc);}
   const pad=f.iw*0.06;
-  x1=Math.max(0,x1-pad);y1=Math.max(0,y1-pad);x2=Math.min(f.iw,x2+pad);y2=Math.min(f.ih,y2+pad);
-  return {x1,y1,w:Math.max(x2-x1,f.iw*0.3),h:Math.max(y2-y1,f.ih*0.3)};
+  x1-=pad;y1-=pad;x2+=pad;y2+=pad;
+  // A short leg -- out of the lift and two doors along -- used to fill the whole
+  // screen with three rooms, which tells a reader nothing about where they are.
+  // So the box never shrinks below a good share of the floor, and it grows about
+  // its own middle rather than off to one side.
+  let w=x2-x1, h=y2-y1;
+  const cx=(x1+x2)/2, cy=(y1+y2)/2;
+  w=Math.min(f.iw,Math.max(w,f.iw*MINCROP));
+  h=Math.min(f.ih,Math.max(h,f.ih*MINCROP));
+  x1=Math.min(Math.max(0,cx-w/2),Math.max(0,f.iw-w));
+  y1=Math.min(Math.max(0,cy-h/2),Math.max(0,f.ih-h));
+  return {x1,y1,w,h};
 }
 function layout(R){
   requestAnimationFrame(()=>{
@@ -1555,18 +1569,10 @@ function layout(R){
       if(!stage)continue;
       const f=DATA.floors[fk];let z=1,ox=0,oy=0;const bw=box.clientWidth;
       if(CROP[fk]){
-        const n=f.nav;let x1=1e9,y1=1e9,x2=-1e9,y2=-1e9;
-        for(const L of R.per[fk])for(const [r,c] of L.path){
-          const [x,y]=toImg(fk,c*n.cell+n.cell/2,r*n.cell+n.cell/2);
-          x1=Math.min(x1,x);y1=Math.min(y1,y);x2=Math.max(x2,x);y2=Math.max(y2,y);}
-        for(const id of [st.A.id,st.B.id]){
-          const p=f.places.find(p=>p.id===id);if(!p)continue;
-          const [x,y]=toImg(fk,p.x,p.y);
-          x1=Math.min(x1,x);y1=Math.min(y1,y);x2=Math.max(x2,x+p.w*f.sc);y2=Math.max(y2,y+p.h*f.sc);}
-        const pad=f.iw*0.06;
-        x1=Math.max(0,x1-pad);y1=Math.max(0,y1-pad);x2=Math.min(f.iw,x2+pad);y2=Math.min(f.ih,y2+pad);
-        const w=Math.max(x2-x1,f.iw*0.3),h=Math.max(y2-y1,f.ih*0.3);
-        z=Math.min(2.8,f.iw/w,cropH>0?cropH*f.iw/(h*bw):Infinity);
+        // the same box the full-screen view uses, so the two agree
+        const cb=cropBox(fk,R);
+        const x1=cb.x1,y1=cb.y1,w=cb.w,h=cb.h;
+        z=Math.min(MAXZOOM,f.iw/w,cropH>0?cropH*f.iw/(h*bw):Infinity);
         // the stage is bw*z wide for an image f.iw across, so one image unit
         // is (bw*z/f.iw) screen px -- pan must use that, not z
         const sPx=bw*z/f.iw; ox=-x1*sPx; oy=-y1*sPx;
@@ -1662,8 +1668,11 @@ function fitRoute(){
   const grow=0.14;                       // room for the name bubbles at the edges
   cb.x1-=cb.w*grow/2; cb.y1-=cb.h*grow/2; cb.w*=1+grow; cb.h*=1+grow;
   const availW=b.clientWidth-28,availH=b.clientHeight-28;
+  const full=Math.min(availW/f.iw,availH/f.ih);   // the whole floor on screen
+  const wide=availW/f.iw;                         // as wide as the screen
   let scale=Math.max(0.05,Math.min(availW/cb.w,availH/cb.h));     // px per plan unit
-  scale=Math.max(scale,availW/f.iw);     // never narrower than the screen itself
+  scale=Math.min(scale,Math.max(full*MAXZOOM,wide));              // and no closer than that
+  scale=Math.max(scale,wide);            // never narrower than the screen itself
   zw=Math.round(f.iw*scale);
   const s2=b.querySelector('.stage');if(s2)s2.style.width=zw+'px';
   b.scrollLeft=Math.max(0,cb.x1*scale-(availW-cb.w*scale)/2);
